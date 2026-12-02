@@ -40,7 +40,7 @@ lint = [
   "clang-format == 23.1.5",
   "codespell == 2.4.3",
   "pylint == 4.1.4",
-  "ruff == 0.17.5"
+  "ruff == 0.17.6"
 ]
 type = [
   "mypy == 2.4.1"
