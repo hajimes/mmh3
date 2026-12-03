@@ -81,6 +81,20 @@ in the API Reference for more information.
 See [Changelog (latest version)](https://mmh3.readthedocs.io/en/latest/changelog.html)
 for the complete changelog.
 
+### [5.3.2] - 2026-12-03
+
+#### Fixed
+
+- Fix argument handling issues in `hash()`, `hash64()`, `hash128()`, and
+  `hash_bytes()` ([#203](https://github.com/hajimes/mmh3/pull/203)), most
+  notably:
+  - Fix `hash64()` and `hash128()` to honor the fourth positional argument
+    (`signed`). Calls using positional `signed` may return different values
+    than in version 5.3.1. Passing `signed` by keyword is unaffected.
+  - Fix a segmentation fault crash when a string cannot be encoded as UTF-8,
+    such as one containing an unpaired surrogate (`"\ud800"`). The functions
+    now raise `UnicodeEncodeError`.
+
 ### [5.3.1] - 2026-10-01
 
 #### Added
@@ -98,16 +112,6 @@ for the complete changelog.
 
 - Fix undefined behavior when writing to const-qualified 128-bit digest buffers
   ([#188](https://github.com/hajimes/mmh3/pull/188)).
-
-### [5.2.1] - 2026-03-06
-
-#### Added
-
-- Add support for the Android wheel for Python 3.14.
-
-#### Removed
-
-- Drop support for Python 3.9, as it has reached the end of life on 2025-10-31.
 
 ## License
 
@@ -255,6 +259,6 @@ In BibTeX format:
 - <https://github.com/ifduyue/python-xxhash>: Python bindings for xxHash (Yue
   Du)
 
+[5.3.2]: https://github.com/hajimes/mmh3/compare/v5.3.1...v5.3.2
 [5.3.1]: https://github.com/hajimes/mmh3/compare/v5.3.0...v5.3.1
 [5.3.0]: https://github.com/hajimes/mmh3/compare/v5.2.1...v5.3.0
-[5.2.1]: https://github.com/hajimes/mmh3/compare/v5.2.0...v5.2.1
