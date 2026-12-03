@@ -58,6 +58,13 @@ The following functions are used to hash immutable types, specifically
 `bytes` and `str`. String inputs are automatically converted to `bytes` using
 UTF-8 encoding before hashing.
 
+```{note}
+Since version 5.3.1, `hash64()` and `hash128()` have been fixed to honor `signed`
+when it is passed as the fourth positional argument. Previously, these calls
+used the value of `x64arch` instead, so their results may change after the fix.
+Passing `signed` by keyword is unaffected.
+```
+
 Although `hash128()`, `hash64()`, and `mmh3.hash_bytes()` are provided for
 compatibility with previous versions and are not marked for deprecation,
 the [buffer-accepting hash functions](#buffer-accepting-hash-functions)

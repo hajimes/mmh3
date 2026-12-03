@@ -10,6 +10,20 @@ This project has adhered to
 [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html)
 since version 3.0.0.
 
+## [5.3.2] - 2026-12-03
+
+### Fixed
+
+- Fix argument handling issues in `hash()`, `hash64()`, `hash128()`, and
+  `hash_bytes()` ([#203](https://github.com/hajimes/mmh3/pull/203)), most
+  notably:
+  - Fix `hash64()` and `hash128()` to honor the fourth positional argument
+    (`signed`). Calls using positional `signed` may return different values
+    than in version 5.3.1. Passing `signed` by keyword is unaffected.
+  - Fix a segmentation fault crash when a string cannot be encoded as UTF-8,
+    such as one containing an unpaired surrogate (`"\ud800"`). The functions
+    now raise `UnicodeEncodeError`.
+
 ## [5.3.1] - 2026-10-01
 
 ### Added
@@ -328,6 +342,7 @@ only.
   [Softpedia collected mmh3 1.0 on April 27, 2011](https://web.archive.org/web/20110430172027/https://linux.softpedia.com/get/Programming/Libraries/mmh3-68314.shtml),
   it must have been uploaded to PyPI on or slightly before this date.
 
+[5.3.2]: https://github.com/hajimes/mmh3/compare/v5.3.1...v5.3.2
 [5.3.1]: https://github.com/hajimes/mmh3/compare/v5.3.0...v5.3.1
 [5.3.0]: https://github.com/hajimes/mmh3/compare/v5.2.1...v5.3.0
 [5.2.1]: https://github.com/hajimes/mmh3/compare/v5.2.0...v5.2.1
