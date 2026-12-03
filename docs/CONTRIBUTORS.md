@@ -34,6 +34,8 @@ We gratefully acknowledge the contributions of the following individuals:
   [#22](https://github.com/hajimes/mmh3/pull/22).
 - [MUGUNDAN](https://github.com/MugundanMCW),
   [#175](https://github.com/hajimes/mmh3/pull/175).
+- [Vladislav Perepelichnyi](https://github.com/VladislavPerepelichnyi),
+  [#203](https://github.com/hajimes/mmh3/pull/203).
 - [wouter bolsterlee](https://github.com/wbolster),
   [#35](https://github.com/hajimes/mmh3/pull/35).
 
