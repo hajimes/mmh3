@@ -39,8 +39,8 @@ lint = [
   "actionlint-py == 1.7.12.25",
   "clang-format == 23.1.5",
   "codespell == 2.4.3",
-  "pylint == 4.1.4",
-  "ruff == 0.17.6"
+  "pylint == 4.1.5",
+  "ruff == 0.17.7"
 ]
 type = [
   "mypy == 2.4.1"
