@@ -37,13 +37,13 @@ test = [
 ]
 lint = [
   "actionlint-py == 1.7.12.25",
-  "clang-format == 23.1.5",
+  "clang-format == 23.1.8",
   "codespell == 2.4.3",
-  "pylint == 4.1.4",
-  "ruff == 0.17.6"
+  "pylint == 4.1.5",
+  "ruff == 0.17.8"
 ]
 type = [
-  "mypy == 2.4.1"
+  "mypy == 2.5.0"
 ]
 docs = [
   "myst-parser == 5.0.0",
