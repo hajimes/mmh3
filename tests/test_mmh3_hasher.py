@@ -1,4 +1,6 @@
 # pylint: disable=missing-module-docstring,missing-function-docstring
+import pytest
+
 import mmh3
 from helper import u32_to_s32
 
@@ -377,3 +379,69 @@ def test_mmh3_x86_128_utupledigest() -> None:
     hasher = mmh3.mmh3_x86_128(seed=0x9747B28C)
     hasher.update(b"The quick brown fox jumps over the lazy dog")
     assert hasher.utupledigest() == (5528275682885686622, 14823168533124823708)
+
+
+class _BytesSub(bytes):
+    pass
+
+
+def test_hashers_chunk_alignment_and_buffer_types() -> None:
+    data = bytes((i * 37 + 13) & 0xFF for i in range(257))
+    padded = b"\xaa" + data
+    seed = 0x9747B28C
+
+    specs = [
+        (mmh3.mmh3_32, mmh3.mmh3_32_digest),
+        (mmh3.mmh3_x64_128, mmh3.mmh3_x64_128_digest),
+        (mmh3.mmh3_x86_128, mmh3.mmh3_x86_128_digest),
+    ]
+
+    for hasher_cls, oneshot_fn in specs:
+        expected = oneshot_fn(data, seed)
+
+        # Every prefix split 0..16 followed by multi-block remainder and tail
+        for prefix in range(17):
+            for tail in (0, 1, 3, 4, 7, 15, 16, 17):
+                mid_end = len(data) - tail
+                if prefix > mid_end:
+                    continue
+                h = hasher_cls(seed=seed)
+                h.update(b"")
+                h.update(data[:prefix])
+                h.update(b"")
+                h.update(data[prefix:mid_end])
+                h.update(data[mid_end:])
+                assert h.digest() == expected
+
+        # Unaligned memoryview slices, bytearray, and bytes subclass
+        mv = memoryview(padded)
+        h_mv = hasher_cls(seed=seed)
+        for off in range(0, len(data), 19):
+            h_mv.update(mv[1 + off : 1 + min(off + 19, len(data))])
+        assert h_mv.digest() == expected
+
+        h_ba = hasher_cls(bytearray(data[:13]), seed=seed)
+        h_ba.update(bytearray(data[13:]))
+        assert h_ba.digest() == expected
+
+        h_sub = hasher_cls(seed=seed)
+        h_sub.update(_BytesSub(data[:11]))
+        h_sub.update(_BytesSub(data[11:]))
+        assert h_sub.digest() == expected
+
+        # Sub-block multi-step drain where shift stays below block size
+        short = data[:15]
+        h_short = hasher_cls(seed=seed)
+        for off in range(0, len(short), 3):
+            h_short.update(short[off : off + 3])
+        assert h_short.digest() == oneshot_fn(short, seed)
+
+        # Invalid buffer objects still raise expected exceptions on update()
+        h_err = hasher_cls(seed=seed)
+        with pytest.raises(TypeError):
+            h_err.update("not-bytes")  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            h_err.update([1, 2, 3])  # type: ignore[arg-type]
+        mv_strided = memoryview(b"01234567")[::2]
+        with pytest.raises(BufferError):
+            h_err.update(mv_strided)

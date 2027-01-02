@@ -1346,49 +1346,80 @@ typedef struct {
 
 static PyTypeObject MMH3Hasher32Type;
 
-static FORCE_INLINE void
-update32_impl(MMH3Hasher32 *self, Py_buffer *buf)
+static FORCE_INLINE uint32_t
+read_le32(const uint8_t *p)
 {
-    Py_ssize_t i = 0;
-    uint32_t h1 = 0;
-    uint32_t k1 = 0;
-    const uint32_t c1 = 0xe6546b64;
-    const uint64_t mask = 0xffffffffUL;
+    uint32_t v;
+    memcpy(&v, p, sizeof(v));
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+    return bswap_32(v);
+#else
+    return v;
+#endif
+}
 
-    MMH3_HASHER_LOCK(self);
-    h1 = self->h;
+static FORCE_INLINE uint64_t
+read_le64(const uint8_t *p)
+{
+    uint64_t v;
+    memcpy(&v, p, sizeof(v));
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+    return bswap_64(v);
+#else
+    return v;
+#endif
+}
 
-    for (; i + 4 <= buf->len; i += 4) {
-        k1 = getblock32(buf->buf, i / 4);
-        self->buffer |= (k1 & mask) << self->shift;
-        self->length += 4;
-
-        h1 ^= mixK1(self->buffer);
-        h1 = mixH1(h1, 0, 13, c1);
-        self->buffer >>= 32;
+static void
+update32_bytes(MMH3Hasher32 *self, const uint8_t *data, Py_ssize_t len)
+{
+    if (len == 0) {
+        return;
     }
 
-    for (; i < buf->len; i++) {
-        k1 = ((uint8_t *)buf->buf)[i];
-        self->buffer |= (k1 & mask) << self->shift;
-        self->shift += 8;
-        self->length += 1;
+    Py_ssize_t i = 0;
+    const uint32_t c1 = 0xe6546b64;
 
-        if (self->shift >= 32) {
-            h1 ^= mixK1(self->buffer);
+    MMH3_HASHER_LOCK(self);
+    uint32_t h1 = self->h;
+    uint32_t buffer = (uint32_t)self->buffer;
+    uint8_t shift = self->shift;
+
+    if (shift != 0) {
+        while (i < len && shift < 32) {
+            buffer |= (uint32_t)data[i++] << shift;
+            shift += 8;
+        }
+        if (shift == 32) {
+            h1 ^= mixK1(buffer);
             h1 = mixH1(h1, 0, 13, c1);
-            self->buffer >>= 32;
-            self->shift -= 32;
+            buffer = 0;
+            shift = 0;
         }
     }
 
+    const Py_ssize_t nblocks = (len - i) / 4;
+    if (nblocks > 0) {
+        const uint8_t *p = data + i;
+        const uint8_t *end = p + nblocks * 4;
+        for (; p < end; p += 4) {
+            h1 ^= mixK1(read_le32(p));
+            h1 = mixH1(h1, 0, 13, c1);
+        }
+        i += nblocks * 4;
+    }
+
+    while (i < len) {
+        buffer |= (uint32_t)data[i++] << shift;
+        shift += 8;
+    }
+
     self->h = h1;
+    self->buffer = buffer;
+    self->shift = shift;
+    self->length += len;
 
     MMH3_HASHER_UNLOCK(self);
-
-    PyBuffer_Release(buf);
-
-    return;
 }
 
 static void
@@ -1431,8 +1462,8 @@ MMH3Hasher32_init(MMH3Hasher32 *self, PyObject *args, PyObject *kwds)
     self->h = (uint32_t)seed;
 
     if (target_buf.buf != NULL) {
-        // target_buf will be released in update32_impl
-        update32_impl(self, &target_buf);
+        update32_bytes(self, (const uint8_t *)target_buf.buf, target_buf.len);
+        PyBuffer_Release(&target_buf);
     }
 
     return 0;
@@ -1450,12 +1481,17 @@ PyDoc_STRVAR(
 static PyObject *
 MMH3Hasher32_update(MMH3Hasher32 *self, PyObject *obj)
 {
+    if (PyBytes_CheckExact(obj)) {
+        update32_bytes(self, (const uint8_t *)PyBytes_AS_STRING(obj),
+                       PyBytes_GET_SIZE(obj));
+        Py_RETURN_NONE;
+    }
+
     Py_buffer buf;
 
     GET_BUFFER_VIEW_OR_ERROUT(obj, &buf);
-
-    // buf will be released in update32_impl
-    update32_impl(self, &buf);
+    update32_bytes(self, (const uint8_t *)buf.buf, buf.len);
+    PyBuffer_Release(&buf);
 
     Py_RETURN_NONE;
 }
@@ -1655,91 +1691,76 @@ typedef struct {
 
 static PyTypeObject MMH3Hasher128x64Type;
 
-static FORCE_INLINE void
-update_x64_128_impl(MMH3Hasher128x64 *self, Py_buffer *buf)
+static void
+update_x64_128_bytes(MMH3Hasher128x64 *self, const uint8_t *data,
+                     Py_ssize_t len)
 {
+    if (len == 0) {
+        return;
+    }
+
     Py_ssize_t i = 0;
-    uint64_t h1 = 0;
-    uint64_t h2 = 0;
-    uint64_t k1 = 0;
-    uint64_t k2 = 0;
 
     MMH3_HASHER_LOCK(self);
-    h1 = self->h1;
-    h2 = self->h2;
+    uint64_t h1 = self->h1;
+    uint64_t h2 = self->h2;
+    uint64_t buffer1 = self->buffer1;
+    uint64_t buffer2 = self->buffer2;
+    uint8_t shift = self->shift;
 
-    for (; i + 16 <= buf->len; i += 16) {
-        k1 = getblock64(buf->buf, (i / 16) * 2);
-        k2 = getblock64(buf->buf, (i / 16) * 2 + 1);
-
-        if (self->shift == 0) {  // TODO: use bit ops
-            self->buffer1 = k1;
-            self->buffer2 = k2;
+    if (shift != 0) {
+        while (i < len && shift < 128) {
+            uint64_t k = data[i++];
+            if (shift < 64) {
+                buffer1 |= k << shift;
+            }
+            else {
+                buffer2 |= k << (shift - 64);
+            }
+            shift += 8;
         }
-        else if (self->shift < 64) {
-            self->buffer1 |= k1 << self->shift;
-            self->buffer2 = (k1 >> (64 - self->shift)) | (k2 << self->shift);
-        }
-        else if (self->shift == 64) {
-            self->buffer2 = k1;
-        }
-        else {
-            self->buffer2 |= k1 << (self->shift - 64);
-        }
-
-        h1 ^= mixK1_x64_128(self->buffer1);
-        h1 = mixH_x64_128(h1, h2, 27, 0x52dce729UL);
-        h2 ^= mixK2_x64_128(self->buffer2);
-        h2 = mixH_x64_128(h2, h1, 31, 0x38495ab5UL);
-
-        self->length += 16;
-        if (self->shift == 0) {  // TODO: use bit ops
-            self->buffer1 = 0;
-            self->buffer2 = 0;
-        }
-        else if (self->shift < 64) {
-            self->buffer1 = k2 >> (64 - self->shift);
-            self->buffer2 = 0;
-        }
-        else if (self->shift == 64) {
-            self->buffer1 = k2;
-            self->buffer2 = 0;
-        }
-        else {
-            self->buffer1 =
-                k1 >> (128 - self->shift) | (k2 << (self->shift - 64));
-            self->buffer2 = k2 >> (128 - self->shift);
+        if (shift == 128) {
+            h1 ^= mixK1_x64_128(buffer1);
+            h1 = mixH_x64_128(h1, h2, 27, 0x52dce729UL);
+            h2 ^= mixK2_x64_128(buffer2);
+            h2 = mixH_x64_128(h2, h1, 31, 0x38495ab5UL);
+            buffer1 = 0;
+            buffer2 = 0;
+            shift = 0;
         }
     }
 
-    for (; i < buf->len; i++) {
-        k1 = ((uint8_t *)buf->buf)[i];
-        if (self->shift < 64) {  // TODO: use bit ops
-            self->buffer1 |= k1 << self->shift;
+    const Py_ssize_t nblocks = (len - i) / 16;
+    if (nblocks > 0) {
+        const uint8_t *p = data + i;
+        const uint8_t *end = p + nblocks * 16;
+        for (; p < end; p += 16) {
+            h1 ^= mixK1_x64_128(read_le64(p));
+            h1 = mixH_x64_128(h1, h2, 27, 0x52dce729UL);
+            h2 ^= mixK2_x64_128(read_le64(p + 8));
+            h2 = mixH_x64_128(h2, h1, 31, 0x38495ab5UL);
+        }
+        i += nblocks * 16;
+    }
+
+    while (i < len) {
+        uint64_t k = data[i++];
+        if (shift < 64) {
+            buffer1 |= k << shift;
         }
         else {
-            self->buffer2 |= k1 << (self->shift - 64);
+            buffer2 |= k << (shift - 64);
         }
-        self->shift += 8;
-        self->length += 1;
-
-        if (self->shift >= 128) {
-            h1 ^= mixK1_x64_128(self->buffer1);
-            h1 = mixH_x64_128(h1, h2, 27, 0x52dce729UL);
-            h2 ^= mixK2_x64_128(self->buffer2);
-            h2 = mixH_x64_128(h2, h1, 31, 0x38495ab5UL);
-
-            self->buffer1 = 0;
-            self->buffer2 = 0;
-            self->shift -= 128;
-        }
+        shift += 8;
     }
 
     self->h1 = h1;
     self->h2 = h2;
+    self->buffer1 = buffer1;
+    self->buffer2 = buffer2;
+    self->shift = shift;
+    self->length += len;
     MMH3_HASHER_UNLOCK(self);
-
-    PyBuffer_Release(buf);
 }
 
 static void
@@ -1782,8 +1803,9 @@ MMH3Hasher128x64_init(MMH3Hasher128x64 *self, PyObject *args, PyObject *kwds)
     self->h2 = self->h1;
 
     if (target_buf.buf != NULL) {
-        // target_buf will be released in update_x64_128_impl
-        update_x64_128_impl(self, &target_buf);
+        update_x64_128_bytes(self, (const uint8_t *)target_buf.buf,
+                             target_buf.len);
+        PyBuffer_Release(&target_buf);
     }
 
     return 0;
@@ -1792,12 +1814,17 @@ MMH3Hasher128x64_init(MMH3Hasher128x64 *self, PyObject *args, PyObject *kwds)
 static PyObject *
 MMH3Hasher128x64_update(MMH3Hasher128x64 *self, PyObject *obj)
 {
+    if (PyBytes_CheckExact(obj)) {
+        update_x64_128_bytes(self, (const uint8_t *)PyBytes_AS_STRING(obj),
+                             PyBytes_GET_SIZE(obj));
+        Py_RETURN_NONE;
+    }
+
     Py_buffer buf;
 
     GET_BUFFER_VIEW_OR_ERROUT(obj, &buf);
-
-    // buf will be released in update_x64_128_impl
-    update_x64_128_impl(self, &buf);
+    update_x64_128_bytes(self, (const uint8_t *)buf.buf, buf.len);
+    PyBuffer_Release(&buf);
 
     Py_RETURN_NONE;
 }
@@ -2051,72 +2078,111 @@ typedef struct {
 
 static PyTypeObject MMH3Hasher128x86Type;
 
-static FORCE_INLINE void
-update_x86_128_impl(MMH3Hasher128x86 *self, Py_buffer *buf)
+static void
+update_x86_128_bytes(MMH3Hasher128x86 *self, const uint8_t *data,
+                     Py_ssize_t len)
 {
+    if (len == 0) {
+        return;
+    }
+
     Py_ssize_t i = 0;
-    uint32_t h1 = 0;
-    uint32_t h2 = 0;
-    uint32_t h3 = 0;
-    uint32_t h4 = 0;
-    uint32_t k1 = 0;
+    const uint32_t c1 = 0x239b961b;
+    const uint32_t c2 = 0xab0e9789;
+    const uint32_t c3 = 0x38b34ae5;
+    const uint32_t c4 = 0xa1e38b93;
 
     MMH3_HASHER_LOCK(self);
-    h1 = self->h1;
-    h2 = self->h2;
-    h3 = self->h3;
-    h4 = self->h4;
+    uint32_t h1 = self->h1;
+    uint32_t h2 = self->h2;
+    uint32_t h3 = self->h3;
+    uint32_t h4 = self->h4;
+    uint32_t buffer1 = self->buffer1;
+    uint32_t buffer2 = self->buffer2;
+    uint32_t buffer3 = self->buffer3;
+    uint32_t buffer4 = self->buffer4;
+    uint8_t shift = self->shift;
 
-    for (; i < buf->len; i++) {
-        k1 = ((uint8_t *)buf->buf)[i];
-        if (self->shift < 32) {  // TODO: use bit ops
-            self->buffer1 |= k1 << self->shift;
+    if (shift != 0) {
+        while (i < len && shift < 128) {
+            uint32_t k = data[i++];
+            if (shift < 32) {
+                buffer1 |= k << shift;
+            }
+            else if (shift < 64) {
+                buffer2 |= k << (shift - 32);
+            }
+            else if (shift < 96) {
+                buffer3 |= k << (shift - 64);
+            }
+            else {
+                buffer4 |= k << (shift - 96);
+            }
+            shift += 8;
         }
-        else if (self->shift < 64) {
-            self->buffer2 |= k1 << (self->shift - 32);
-        }
-        else if (self->shift < 96) {
-            self->buffer3 |= k1 << (self->shift - 64);
-        }
-        else {
-            self->buffer4 |= k1 << (self->shift - 96);
-        }
-        self->shift += 8;
-        self->length += 1;
-
-        if (self->shift >= 128) {
-            const uint32_t c1 = 0x239b961b;
-            const uint32_t c2 = 0xab0e9789;
-            const uint32_t c3 = 0x38b34ae5;
-            const uint32_t c4 = 0xa1e38b93;
-
-            h1 ^= mixK_x86_128(self->buffer1, 15, c1, c2);
+        if (shift == 128) {
+            h1 ^= mixK_x86_128(buffer1, 15, c1, c2);
             h1 = mixH1(h1, h2, 19, 0x561ccd1bUL);
-
-            h2 ^= mixK_x86_128(self->buffer2, 16, c2, c3);
+            h2 ^= mixK_x86_128(buffer2, 16, c2, c3);
             h2 = mixH1(h2, h3, 17, 0x0bcaa747UL);
-
-            h3 ^= mixK_x86_128(self->buffer3, 17, c3, c4);
+            h3 ^= mixK_x86_128(buffer3, 17, c3, c4);
             h3 = mixH1(h3, h4, 15, 0x96cd1c35UL);
-
-            h4 ^= mixK_x86_128(self->buffer4, 18, c4, c1);
+            h4 ^= mixK_x86_128(buffer4, 18, c4, c1);
             h4 = mixH1(h4, h1, 13, 0x32ac3b17UL);
 
-            self->buffer1 = 0;
-            self->buffer2 = 0;
-            self->buffer3 = 0;
-            self->buffer4 = 0;
-            self->shift -= 128;
+            buffer1 = 0;
+            buffer2 = 0;
+            buffer3 = 0;
+            buffer4 = 0;
+            shift = 0;
         }
+    }
+
+    const Py_ssize_t nblocks = (len - i) / 16;
+    if (nblocks > 0) {
+        const uint8_t *p = data + i;
+        const uint8_t *end = p + nblocks * 16;
+        for (; p < end; p += 16) {
+            h1 ^= mixK_x86_128(read_le32(p), 15, c1, c2);
+            h1 = mixH1(h1, h2, 19, 0x561ccd1bUL);
+            h2 ^= mixK_x86_128(read_le32(p + 4), 16, c2, c3);
+            h2 = mixH1(h2, h3, 17, 0x0bcaa747UL);
+            h3 ^= mixK_x86_128(read_le32(p + 8), 17, c3, c4);
+            h3 = mixH1(h3, h4, 15, 0x96cd1c35UL);
+            h4 ^= mixK_x86_128(read_le32(p + 12), 18, c4, c1);
+            h4 = mixH1(h4, h1, 13, 0x32ac3b17UL);
+        }
+        i += nblocks * 16;
+    }
+
+    while (i < len) {
+        uint32_t k = data[i++];
+        if (shift < 32) {
+            buffer1 |= k << shift;
+        }
+        else if (shift < 64) {
+            buffer2 |= k << (shift - 32);
+        }
+        else if (shift < 96) {
+            buffer3 |= k << (shift - 64);
+        }
+        else {
+            buffer4 |= k << (shift - 96);
+        }
+        shift += 8;
     }
 
     self->h1 = h1;
     self->h2 = h2;
     self->h3 = h3;
     self->h4 = h4;
+    self->buffer1 = buffer1;
+    self->buffer2 = buffer2;
+    self->buffer3 = buffer3;
+    self->buffer4 = buffer4;
+    self->shift = shift;
+    self->length += len;
     MMH3_HASHER_UNLOCK(self);
-
-    PyBuffer_Release(buf);
 }
 
 static void
@@ -2164,8 +2230,9 @@ MMH3Hasher128x86_init(MMH3Hasher128x86 *self, PyObject *args, PyObject *kwds)
     self->h4 = self->h1;
 
     if (target_buf.buf != NULL) {
-        // target_buf will be released in update_x86_128_impl
-        update_x86_128_impl(self, &target_buf);
+        update_x86_128_bytes(self, (const uint8_t *)target_buf.buf,
+                             target_buf.len);
+        PyBuffer_Release(&target_buf);
     }
 
     return 0;
@@ -2174,12 +2241,17 @@ MMH3Hasher128x86_init(MMH3Hasher128x86 *self, PyObject *args, PyObject *kwds)
 static PyObject *
 MMH3Hasher128x86_update(MMH3Hasher128x86 *self, PyObject *obj)
 {
+    if (PyBytes_CheckExact(obj)) {
+        update_x86_128_bytes(self, (const uint8_t *)PyBytes_AS_STRING(obj),
+                             PyBytes_GET_SIZE(obj));
+        Py_RETURN_NONE;
+    }
+
     Py_buffer buf;
 
     GET_BUFFER_VIEW_OR_ERROUT(obj, &buf);
-
-    // buf will be released in update_x86_128_impl
-    update_x86_128_impl(self, &buf);
+    update_x86_128_bytes(self, (const uint8_t *)buf.buf, buf.len);
+    PyBuffer_Release(&buf);
 
     Py_RETURN_NONE;
 }
